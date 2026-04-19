@@ -6,17 +6,21 @@ import { Github, User, ShieldCheck, ArrowRight, Activity } from 'lucide-react';
 const LoginPage = () => {
   const [role, setRole] = useState('student');
   const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const navigate = useNavigate();
 
   const handleLogin = async (e) => {
     e.preventDefault();
     if (!username) return;
+    if (role === 'mentor' && !password) return;
     
     setIsLoading(true);
     try {
         const sanitized = username.startsWith('@') ? username.substring(1) : username;
+        
         if (role === 'student') {
+            // Check GitHub profile
             const response = await fetch(`https://api.github.com/users/${sanitized}`);
             if (!response.ok) throw new Error("GitHub foydalanuvchisi topilmadi");
             const data = await response.json();
@@ -26,12 +30,29 @@ const LoginPage = () => {
             localStorage.setItem('user_avatar', data.avatar_url);
             navigate('/student');
         } else {
-            if (sanitized === 'mentor123') { // Simple pass for demo/mentor
+            // Professional Backend Auth for Mentor
+            try {
+                const response = await fetch('http://localhost:5000/api/auth/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ 
+                        username: sanitized, 
+                        role: 'mentor', 
+                        password: password 
+                    })
+                });
+                
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.message || "Kirishda xatolik");
+
                 localStorage.setItem('user_role', 'mentor');
-                localStorage.setItem('user_name', 'Menejer');
+                localStorage.setItem('user_name', data.user.username);
                 navigate('/mentor');
-            } else {
-                throw new Error("Noto'g'ri parol");
+            } catch (err) {
+                if (err.message.includes('Failed to fetch')) {
+                    throw new Error("Backend server o'chirilgan! Iltimos, serverni yoqing (npm run backend)");
+                }
+                throw err;
             }
         }
     } catch (error) {
@@ -79,7 +100,7 @@ const LoginPage = () => {
               <button
                 key={r}
                 type="button"
-                onClick={() => { setRole(r); setUsername(''); }}
+                onClick={() => { setRole(r); setUsername(''); setPassword(''); }}
                 className={role === r ? 'btn-cyber' : 'btn-glass'}
                 style={{ flex: 1, justifyContent: 'center' }}
               >
@@ -89,11 +110,10 @@ const LoginPage = () => {
             ))}
           </div>
 
-          <div style={{ marginBottom: '2.5rem', textAlign: 'left' }}>
-            <div style={{ position: 'relative' }}>
+          <div style={{ marginBottom: '2.5rem', textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '15px' }}>
                 <input 
-                    type={role === 'student' ? 'text' : 'password'}
-                    placeholder={role === 'student' ? "GitHub Username (masalan: torvalds)" : "Kirish paroli"}
+                    type="text"
+                    placeholder={role === 'student' ? "GitHub Username (masalan: torvalds)" : "Mentor Login"}
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     style={{
@@ -108,7 +128,26 @@ const LoginPage = () => {
                         transition: 'var(--transition)'
                     }}
                 />
-            </div>
+                
+                {role === 'mentor' && (
+                    <input 
+                        type="password"
+                        placeholder="Parol"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        style={{
+                            width: '100%',
+                            background: 'rgba(255,255,255,0.05)',
+                            border: '1px solid var(--border-glass)',
+                            borderRadius: '16px',
+                            padding: '16px 20px',
+                            color: 'white',
+                            outline: 'none',
+                            fontSize: '1rem',
+                            transition: 'var(--transition)'
+                        }}
+                    />
+                )}
           </div>
           
           <button type="submit" disabled={isLoading} className="btn-cyber" style={{ width: '100%', justifyContent: 'center', padding: '16px' }}>

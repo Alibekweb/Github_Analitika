@@ -1,19 +1,31 @@
 import React, { useState, useEffect } from 'react';
 import { Trophy, Medal, Crown, Star, Users, Award, TrendingUp } from 'lucide-react';
 import { motion } from 'framer-motion';
+import { fetchLeaderboard } from '../services/githubApi';
 
 const Leaderboard = () => {
     const [students, setStudents] = useState([]);
+    const [loading, setLoading] = useState(true);
 
     useEffect(() => {
-        const stats = JSON.parse(localStorage.getItem('all_students_stats') || '[]');
-        if (Array.isArray(stats)) {
-            const sorted = stats.map(s => ({
-                ...s,
-                score: Math.round(((s.public_repos || 0) * 5) + (s.totalStars || 0) * 10 + ((s.followers || 0) * 3))
-            })).sort((a, b) => (b.score || 0) - (a.score || 0));
-            setStudents(sorted);
-        }
+        const loadLeaderboard = async () => {
+            setLoading(true);
+            try {
+                const stats = await fetchLeaderboard();
+                if (Array.isArray(stats)) {
+                    const sorted = stats.map(s => ({
+                        ...s,
+                        score: s.score || Math.round(((s.public_repos || 0) * 5) + (s.totalStars || 0) * 10 + ((s.followers || 0) * 3))
+                    })).sort((a, b) => (b.score || 0) - (a.score || 0));
+                    setStudents(sorted);
+                }
+            } catch (error) {
+                console.error("Leaderboard error:", error);
+            } finally {
+                setLoading(false);
+            }
+        };
+        loadLeaderboard();
     }, []);
 
     const getRankStyles = (index) => {

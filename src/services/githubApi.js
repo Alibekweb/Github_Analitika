@@ -1,6 +1,50 @@
 const BASE_URL = 'https://api.github.com';
 
 /**
+ * Formats a date string into "X marta oldin" or similar
+ */
+export const formatTimeAgo = (dateStr) => {
+    if (!dateStr) return 'Noma\'lum';
+    const date = new Date(dateStr);
+    const now = new Date();
+    const diff = Math.floor((now - date) / 1000); // seconds
+
+    if (diff < 60) return 'Hozirgina';
+    if (diff < 3600) return `${Math.floor(diff / 60)} daqiqa oldin`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)} soat oldin`;
+    return date.toLocaleDateString();
+};
+
+// --- Caching System ---
+const CACHE_TTL = 10 * 60 * 1000; // 10 minutes
+
+const getCache = (key) => {
+    try {
+        const item = localStorage.getItem(`cache_${key}`);
+        if (!item) return null;
+        const parsed = JSON.parse(item);
+        if (Date.now() - parsed.timestamp > CACHE_TTL) return null;
+        return parsed.data;
+    } catch { return null; }
+};
+
+const setCache = (key, data) => {
+    try {
+        localStorage.setItem(`cache_${key}`, JSON.stringify({
+            data,
+            timestamp: Date.now()
+        }));
+    } catch (e) { console.error('Cache write error', e); }
+};
+
+const getStale = (key) => {
+    try {
+        const item = localStorage.getItem(`cache_${key}`);
+        return item ? JSON.parse(item).data : null;
+    } catch { return null; }
+};
+
+/**
  * Strips '@' from username
  */
 const sanitize = (username) => username?.startsWith('@') ? username.substring(1) : username;
@@ -10,13 +54,30 @@ const sanitize = (username) => username?.startsWith('@') ? username.substring(1)
  */
 export const fetchUserProfile = async (username) => {
   const sanitized = sanitize(username);
+  if (!sanitized) throw new Error('Username kiritilmagan');
+  
+  const cacheKey = `profile_${sanitized}`;
+  const cached = getCache(cacheKey);
+  if (cached) return cached;
+
   try {
     const response = await fetch(`${BASE_URL}/users/${sanitized}`);
-    if (!response.ok) throw new Error('Foydalanuvchi topilmadi');
-    return await response.json();
+    if (!response.ok) {
+        if (response.status === 403) return getStale(cacheKey) || { login: sanitized, name: sanitized, bio: 'Limit reached', avatar_url: '' };
+        throw new Error('Foydalanuvchi topilmadi');
+    }
+    const data = await response.json();
+    setCache(cacheKey, data);
+    return data;
   } catch (error) {
     console.error('Error fetching user profile:', error);
-    throw error;
+    // Return a more complete object with a default avatar if first time or error
+    return getStale(cacheKey) || { 
+        login: sanitized, 
+        name: sanitized, 
+        avatar_url: `https://ui-avatars.com/api/?name=${sanitized}&background=10b981&color=fff`,
+        bio: 'Hozirda ma\'lumot yuklanmadi'
+    };
   }
 };
 
@@ -25,11 +86,17 @@ export const fetchUserProfile = async (username) => {
  */
 export const fetchUserRepos = async (username) => {
   const sanitized = sanitize(username);
+  if (!sanitized) return { repos: [], langData: [], totalStars: 0 };
+  
+  const cacheKey = `repos_${sanitized}`;
+  const cached = getCache(cacheKey);
+  if (cached) return cached;
+
   try {
     const response = await fetch(`${BASE_URL}/users/${sanitized}/repos?per_page=100&sort=updated`);
-    if (!response.ok) throw new Error('Repozitoriyalar yuklanmadi');
-    const repos = await response.json();
+    if (!response.ok) return getStale(cacheKey) || { repos: [], langData: [], totalStars: 0 };
     
+    const repos = await response.json();
     if (!Array.isArray(repos)) return { repos: [], langData: [], totalStars: 0 };
 
     const languages = {};
@@ -46,10 +113,12 @@ export const fetchUserRepos = async (username) => {
       value: languages[key]
     })).sort((a, b) => b.value - a.value).slice(0, 8);
 
-    return { repos, langData, totalStars };
+    const result = { repos, langData, totalStars };
+    setCache(cacheKey, result);
+    return result;
   } catch (error) {
     console.error('Error fetching user repos:', error);
-    throw error;
+    return getStale(cacheKey) || { repos: [], langData: [], totalStars: 0 };
   }
 };
 
@@ -58,11 +127,17 @@ export const fetchUserRepos = async (username) => {
  */
 export const fetchUserActivity = async (username) => {
   const sanitized = sanitize(username);
+  if (!sanitized) return { chartData: [], velocity: 0, heatmap: [] };
+  
+  const cacheKey = `activity_${sanitized}`;
+  const cached = getCache(cacheKey);
+  if (cached) return cached;
+
   try {
     const response = await fetch(`${BASE_URL}/users/${sanitized}/events/public?per_page=100`);
-    if (!response.ok) throw new Error('Faollik yuklanmadi');
-    const events = await response.json();
+    if (!response.ok) return getStale(cacheKey) || { chartData: [], velocity: 0, heatmap: [] };
     
+    const events = await response.json();
     if (!Array.isArray(events)) return { chartData: [], velocity: 0, heatmap: [] };
 
     const activityMap = {};
@@ -71,12 +146,10 @@ export const fetchUserActivity = async (username) => {
       activityMap[date] = (activityMap[date] || 0) + 1;
     });
 
-    // Velocity: Compare recent (first 30 events) vs older (next 30)
     const recent = events.slice(0, 30).length;
     const older = events.slice(30, 60).length;
     const velocity = older > 0 ? ((recent - older) / older) * 100 : 0;
 
-    // Simulate contribution map for Bento Grid (last 90 days)
     const heatmap = [];
     const today = new Date();
     for (let i = 89; i >= 0; i--) {
@@ -89,7 +162,7 @@ export const fetchUserActivity = async (username) => {
         });
     }
 
-    return {
+    const result = {
         chartData: Object.keys(activityMap).map(date => ({
             date,
             commits: activityMap[date]
@@ -97,9 +170,11 @@ export const fetchUserActivity = async (username) => {
         velocity: Math.round(velocity),
         heatmap
     };
+    setCache(cacheKey, result);
+    return result;
   } catch (error) {
     console.error('Error fetching activity:', error);
-    return { chartData: [], velocity: 0, heatmap: [] };
+    return getStale(cacheKey) || { chartData: [], velocity: 0, heatmap: [] };
   }
 };
 
@@ -108,12 +183,17 @@ export const fetchUserActivity = async (username) => {
  */
 export const fetchUserEvents = async (username) => {
   const sanitized = sanitize(username);
+  if (!sanitized) return { events: [], latestAction: "Noma'lum" };
+
+  const cacheKey = `events_raw_${sanitized}`;
+  const cached = getCache(cacheKey);
+  if (cached) return cached;
+
   try {
     const response = await fetch(`${BASE_URL}/users/${sanitized}/events/public?per_page=15`);
-    if (!response.ok) throw new Error('Harakatlar yuklanmadi');
-    const events = await response.json();
+    if (!response.ok) return getStale(cacheKey) || { events: [], latestAction: "Limited" };
     
-    // Extract latest action description
+    const events = await response.json();
     let latestAction = "Hozirda harakat yo'q";
     if (events.length > 0) {
         const top = events[0];
@@ -129,10 +209,11 @@ export const fetchUserEvents = async (username) => {
         }
     }
 
-    return { events, latestAction };
+    const result = { events, latestAction };
+    setCache(cacheKey, result);
+    return result;
   } catch (error) {
-    console.error('Error fetching events:', error);
-    return { events: [], latestAction: "Xatolik yuz berdi" };
+    return getStale(cacheKey) || { events: [], latestAction: "Xatolik yuz berdi" };
   }
 };
 
@@ -173,6 +254,61 @@ export const fetchAllResults = async () => {
         const res = await fetch(`${LOCAL_API}/results`);
         return await res.json();
     } catch (e) { return []; }
+};
+
+// --- Student Persistence ---
+export const fetchStudents = async () => {
+    try {
+        const res = await fetch(`${LOCAL_API}/students`);
+        return await res.json();
+    } catch (e) { return []; }
+};
+
+export const saveStudent = async (username) => {
+    try {
+        const res = await fetch(`${LOCAL_API}/students`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username })
+        });
+        return await res.json();
+    } catch (e) { return { success: false }; }
+};
+
+export const deleteStudent = async (username) => {
+    try {
+        const sanitized = sanitize(username);
+        const res = await fetch(`${LOCAL_API}/students/${sanitized}`, {
+            method: 'DELETE'
+        });
+        return await res.json();
+    } catch (e) { return { success: false }; }
+};
+
+export const fetchLeaderboard = async () => {
+    try {
+        const res = await fetch(`${LOCAL_API}/leaderboard`);
+        return await res.json();
+    } catch (e) { return []; }
+};
+
+export const publishLeaderboard = async (stats) => {
+    try {
+        const res = await fetch(`${LOCAL_API}/leaderboard`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stats })
+        });
+        return await res.json();
+    } catch (e) { return { success: false }; }
+};
+
+// --- Server Health ---
+export const fetchServerHealth = async () => {
+    try {
+        const res = await fetch(`${LOCAL_API}/health`);
+        return await res.json();
+    } catch (e) { return null; }
 };
 
 // --- Profile Intelligence Helpers ---

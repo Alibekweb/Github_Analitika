@@ -12,28 +12,70 @@ const app = express();
 const PORT = 5000;
 const DB_FILE = path.join(__dirname, 'db.json');
 
+// --- Middleware ---
 app.use(cors());
 app.use(bodyParser.json());
 
-// Initialize Database
+// Request Logger Middleware
+app.use((req, res, next) => {
+    const start = Date.now();
+    res.on('finish', () => {
+        const duration = Date.now() - start;
+        console.log(`[${new Date().toISOString()}] ${req.method} ${req.url} ${res.statusCode} - ${duration}ms`);
+    });
+    next();
+});
+
+// --- Database Operations ---
 const initDB = () => {
     if (!fs.existsSync(DB_FILE)) {
         const initialData = {
             tests: [],
             results: [],
             students: [],
+            leaderboard: [],
             mentors: [{ username: 'mentor123', password: '123' }]
         };
         fs.writeFileSync(DB_FILE, JSON.stringify(initialData, null, 2));
+        console.log('📦 Database initialized');
     }
 };
 
-const getData = () => JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-const setData = (data) => fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
+const getData = () => {
+    try {
+        return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    } catch (e) {
+        console.error('❌ DB Read Error:', e);
+        return { tests: [], results: [], students: [], leaderboard: [] };
+    }
+};
+
+const setData = (data) => {
+    try {
+        fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
+    } catch (e) {
+        console.error('❌ DB Write Error:', e);
+    }
+};
 
 initDB();
 
 // --- API Endpoints ---
+
+// 0. Health & Stats
+app.get('/api/health', (req, res) => {
+    const data = getData();
+    res.json({
+        status: 'UP',
+        uptime: process.uptime(),
+        database: {
+            students: data.students.length,
+            tests: data.tests.length,
+            results: data.results.length
+        },
+        timestamp: new Date().toISOString()
+    });
+});
 
 // 1. Auth Login
 app.post('/api/auth/login', (req, res) => {
@@ -41,68 +83,110 @@ app.post('/api/auth/login', (req, res) => {
     const data = getData();
 
     if (role === 'mentor') {
-        if (username === 'mentor123') { // Simple pass for now
+        if (username === 'mentor123' && password === '123') {
             return res.json({ success: true, user: { username: 'Menejer', role: 'mentor' } });
         }
-        return res.status(401).json({ success: false, message: "Noto'g'ri parol" });
+        return res.status(401).json({ success: false, message: "Username yoki parol noto'g'ri" });
     } else {
-        // Any student can login as requested
         return res.json({ success: true, user: { username, role: 'student' } });
     }
 });
 
-// 2. Tests Management (Mentor)
+// 2. Tests Management
 app.get('/api/tests', (req, res) => {
     const data = getData();
-    res.json(data.tests);
+    res.json(data.tests || []);
 });
 
 app.post('/api/tests', (req, res) => {
+    const { title, questions } = req.body;
+    if (!title || !questions) return res.status(400).json({ error: 'Missing title or questions' });
+
     const data = getData();
-    const newTest = { ...req.body, id: Date.now() };
+    const newTest = { 
+        id: `test_${Date.now()}`, 
+        title, 
+        questions, 
+        createdAt: new Date().toISOString() 
+    };
     data.tests.push(newTest);
     setData(data);
-    res.json({ success: true, test: newTest });
+    res.status(201).json({ success: true, test: newTest });
 });
 
-// 3. Test Results (Student/Mentor)
+// 3. Test Results
 app.get('/api/results', (req, res) => {
     const data = getData();
-    res.json(data.results);
+    res.json(data.results || []);
 });
 
 app.post('/api/results', (req, res) => {
+    const { student, testId, score } = req.body;
+    if (!student || !testId || score === undefined) return res.status(400).json({ error: 'Invalid data' });
+
     const data = getData();
-    const result = { ...req.body, id: Date.now(), timestamp: new Date().toISOString() };
+    const result = { 
+        id: `res_${Date.now()}`, 
+        student, 
+        testId, 
+        score, 
+        timestamp: new Date().toISOString() 
+    };
     data.results.push(result);
     setData(data);
-    res.json({ success: true, result });
+    res.status(201).json({ success: true, result });
 });
 
-// 4. Students Persistence (Mentor's list)
+// 4. Students Persistence
 app.get('/api/students', (req, res) => {
     const data = getData();
-    res.json(data.students);
+    res.json(data.students || []);
 });
 
 app.post('/api/students', (req, res) => {
+    const { username } = req.body;
+    if (!username) return res.status(400).json({ error: 'Username kiritilmadi' });
+
     const data = getData();
-    const student = req.body.username.toLowerCase();
+    let student = username.trim().toLowerCase();
+    if (student.startsWith('@')) student = student.substring(1);
+    
     if (!data.students.includes(student)) {
         data.students.push(student);
         setData(data);
+        console.log(`👤 Student added: ${student}`);
     }
     res.json({ success: true, students: data.students });
 });
 
 app.delete('/api/students/:username', (req, res) => {
     const data = getData();
-    const username = req.params.username.toLowerCase();
-    data.students = data.students.filter(s => s !== username);
-    setData(data);
+    let target = req.params.username.toLowerCase().trim();
+    if (target.startsWith('@')) target = target.substring(1);
+    
+    const initialCount = data.students.length;
+    data.students = data.students.filter(s => s !== target);
+    
+    if (data.students.length !== initialCount) {
+        setData(data);
+        console.log(`🗑️ Student removed: ${target}`);
+    }
     res.json({ success: true });
 });
 
+// Error Handling Middleware
+app.use((err, req, res, next) => {
+    console.error('🔥 Server Error:', err.stack);
+    res.status(500).json({ error: 'Ichki server xatosi yuz berdi' });
+});
+
 app.listen(PORT, () => {
-    console.log(`🚀 Mukammal Backend server running on http://localhost:${PORT}`);
+    console.log(`
+  🚀  ================================================
+  Server: Mukammal GitHub Analytics Backend
+  Status: Running
+  Endpoint: http://localhost:${PORT}
+  Database: ${DB_FILE}
+  ================================================
+    `);
 });
